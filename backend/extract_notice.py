@@ -45,14 +45,6 @@ STUB_RESULT = {
 }
 
 
-def parse_json(raw):
-    cleaned = raw.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
-    data = json.loads(cleaned)
-    for key in ["title", "deadline", "audience", "action", "summary"]:
-        data.setdefault(key, None)
-    return data
-
-
 def _make_date(day, month, year_str):
     today = date.today()
     year = int(year_str) if year_str else today.year

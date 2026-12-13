@@ -40,6 +40,8 @@ All services run in `ap-south-1` (Mumbai).
 
 Deadlines are found with `chrono-node`, reading dates day-first (`20/12/2026` = 20 December). Dates next to words like "last date", "on or before", "submit" or "register" are ranked as the deadline.
 
+`backend/*.py` (`extract_notice.py` and its tests) is our first Python version of the parser, used for local testing. The deployed Lambda is `backend/process-notice` (Node.js).
+
 ## API
 | Method | Route | Body | Returns |
 |---|---|---|---|
@@ -64,7 +66,17 @@ Notice object:
 ## Tech stack
 - Frontend: TBD, hosted on AWS Amplify
 - Backend: Node.js 22 on AWS Lambda, AWS SDK v3
+- Local parser prototype and tests: Python 3, boto3
 - Region: ap-south-1 (Mumbai)
+
+## Repository layout
+| Path | What it is |
+|---|---|
+| `backend/process-notice/` | `processNotice` Lambda (Rekognition + deadline parsing) |
+| `backend/upload-url/` | `uploadUrl` Lambda (presigned S3 upload URL) |
+| `backend/list-notices/` | `listNotices` Lambda |
+| `backend/*.py`, `backend/samples/` | Python parser prototype, reminder code and tests |
+| `docs/architecture.png` | Architecture diagram |
 
 ## Setup
 1. Create a DynamoDB table `notices` (partition key `id`, String, on-demand).
