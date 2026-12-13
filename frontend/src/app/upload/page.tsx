@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState } from "react";
@@ -7,11 +6,28 @@ import { useRouter } from "next/navigation";
 type Notice = {
   id: string;
   title: string;
-  deadline: string;
+  deadline: string | null;
   audience: string;
   action: string;
   summary: string;
 };
+
+const API_URL = process.env.NEXT_PUBLIC_API_BASE_URL;
+const IMAGE_TYPES = ["image/jpeg", "image/png"];
+
+// POST /process with either { text } or { key }
+async function processNotice(body: { text?: string; key?: string }): Promise<Notice> {
+  const res = await fetch(`${API_URL}/process`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || "Could not process the notice.");
+  }
+  return data.notice as Notice;
+}
 
 export default function UploadPage() {
   const router = useRouter();
@@ -21,11 +37,13 @@ export default function UploadPage() {
   const [progress, setProgress] = useState(0);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [result, setResult] = useState<Notice | null>(null);
 
   function handleFileChange(selectedFile?: File) {
     setError("");
     setSuccess("");
     setProgress(0);
+    setResult(null);
 
     if (!selectedFile) {
       setFile(null);
@@ -54,9 +72,36 @@ export default function UploadPage() {
     setFile(selectedFile);
   }
 
+  // Image -> presigned URL -> S3 -> Rekognition via /process
+  async function processImage(image: File): Promise<Notice> {
+    const up = await fetch(`${API_URL}/upload`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ contentType: image.type }),
+    });
+    if (!up.ok) throw new Error("Could not get an upload link.");
+    const { uploadUrl, key } = await up.json();
+    setProgress(30);
+
+    const put = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": image.type },
+      body: image,
+    });
+    if (!put.ok) throw new Error("Upload to storage failed.");
+    setProgress(60);
+
+    return processNotice({ key });
+  }
+
   async function handleUpload() {
     if (!file) {
       setError("Please select a notice first.");
+      return;
+    }
+
+    if (!API_URL) {
+      setError("API URL is not configured.");
       return;
     }
 
@@ -64,64 +109,53 @@ export default function UploadPage() {
     setProgress(0);
     setError("");
     setSuccess("");
+    setResult(null);
 
     try {
-      let extractedText = "";
+      let notice: Notice;
 
-      if (file.type === "application/pdf") {
-        const pdfjs = await import("pdfjs-dist");
-
-        pdfjs.GlobalWorkerOptions.workerSrc =
-          `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
-
-        const pdf = await pdfjs.getDocument({
-          data: await file.arrayBuffer(),
-        }).promise;
-
-        for (let i = 1; i <= pdf.numPages; i++) {
-          const page = await pdf.getPage(i);
-          const content = await page.getTextContent();
-
-          extractedText += content.items
-            .map((item: any) => ("str" in item ? item.str : ""))
-            .join(" ") + "\n";
-
-          setProgress(Math.round((i / pdf.numPages) * 90));
-        }
-      } else if (file.type === "text/plain") {
-        extractedText = await file.text();
-        setProgress(90);
+      if (IMAGE_TYPES.includes(file.type)) {
+        notice = await processImage(file);
       } else {
-        throw new Error(
-          "Image OCR is not connected yet. Please upload a text-based PDF or TXT file."
-        );
+        let extractedText = "";
+
+        if (file.type === "application/pdf") {
+          const pdfjs = await import("pdfjs-dist");
+
+          pdfjs.GlobalWorkerOptions.workerSrc =
+            `https://cdnjs.cloudflare.com/ajax/libs/pdf.js/${pdfjs.version}/pdf.worker.min.mjs`;
+
+          const pdf = await pdfjs.getDocument({
+            data: await file.arrayBuffer(),
+          }).promise;
+
+          for (let i = 1; i <= pdf.numPages; i++) {
+            const page = await pdf.getPage(i);
+            const content = await page.getTextContent();
+
+            extractedText += content.items
+              .map((item: any) => ("str" in item ? item.str : ""))
+              .join(" ") + "\n";
+
+            setProgress(Math.round((i / pdf.numPages) * 60));
+          }
+        } else if (file.type === "text/plain") {
+          extractedText = await file.text();
+          setProgress(60);
+        }
+
+        if (!extractedText.trim()) {
+          throw new Error(
+            "No readable text found. This PDF may be scanned. Please upload a screenshot (JPG or PNG) instead."
+          );
+        }
+
+        notice = await processNotice({ text: extractedText });
       }
-
-      if (!extractedText.trim()) {
-        throw new Error(
-          "No readable text found. This PDF may be scanned."
-        );
-      }
-
-      const newNotice: Notice = {
-        id: Date.now().toString(),
-        title: file.name.replace(/\.[^/.]+$/, ""),
-        deadline: "",
-        audience: "All Students",
-        action: "Review the uploaded notice",
-        summary: extractedText.slice(0, 500),
-      };
-
-      const saved = localStorage.getItem("noticeai_notices");
-      const existing: Notice[] = saved ? JSON.parse(saved) : [];
-
-      localStorage.setItem(
-        "noticeai_notices",
-        JSON.stringify([newNotice, ...existing])
-      );
 
       setProgress(100);
-      setSuccess("Notice uploaded and saved successfully!");
+      setResult(notice);
+      setSuccess("Notice processed and saved!");
       setFile(null);
     } catch (err) {
       console.error("Upload error:", err);
@@ -152,7 +186,8 @@ export default function UploadPage() {
         </h1>
 
         <p className="text-gray-400 mb-8">
-          Upload your college notice and extract its content.
+          Upload a screenshot, photo, PDF or text notice. Images are read with
+          Amazon Rekognition, and the deadline is extracted automatically.
         </p>
 
         <div className="rounded-2xl border border-gray-700 bg-gray-900 p-8">
@@ -220,8 +255,32 @@ export default function UploadPage() {
 
         </div>
 
+        {result && (
+          <div className="mt-6 rounded-2xl border border-emerald-700 bg-gray-900 p-6">
+            <h2 className="text-xl font-bold mb-3">{result.title}</h2>
+            <p className="text-sm mb-1">
+              <span className="text-gray-400">Deadline: </span>
+              {result.deadline || "Not found, please check the notice"}
+            </p>
+            <p className="text-sm mb-1">
+              <span className="text-gray-400">For: </span>
+              {result.audience}
+            </p>
+            <p className="text-sm mb-4">
+              <span className="text-gray-400">Action: </span>
+              {result.action}
+            </p>
+            <button
+              onClick={() => router.push("/")}
+              className="rounded-lg bg-emerald-500 px-4 py-2 font-semibold text-black hover:bg-emerald-400"
+            >
+              View on Dashboard
+            </button>
+          </div>
+        )}
+
         <p className="text-gray-500 text-sm mt-6">
-          Your extracted notice is currently saved in this browser.
+          Notices are saved to Amazon DynamoDB and appear on the dashboard for everyone.
         </p>
 
       </div>

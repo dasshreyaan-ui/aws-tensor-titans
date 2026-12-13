@@ -1,5 +1,3 @@
-
-
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
@@ -21,58 +19,18 @@ import {
 } from "lucide-react";
 
 type Notice = {
-  id: number;
+  id: string;
   title: string;
-  deadline: string;
-  audience: string;
-  action: string;
-  summary: string;
+  deadline: string | null;
+  audience: string | null;
+  action: string | null;
+  summary: string | null;
 };
 
-const initialNotices: Notice[] = [
-  {
-    id: 1,
-    title: "Semester Examination Registration",
-    deadline: "2026-12-15",
-    audience: "All Students",
-    action: "Complete examination registration",
-    summary: "Students must complete their semester examination registration before the deadline.",
-  },
-  {
-    id: 2,
-    title: "Assignment Submission - Data Structures",
-    deadline: "2026-12-18",
-    audience: "CSE Students",
-    action: "Submit the assignment",
-    summary: "Submit the Data Structures assignment through the college portal.",
-  },
-  {
-    id: 3,
-    title: "Internship Application Notice",
-    deadline: "2026-12-24",
-    audience: "3rd Year Students",
-    action: "Apply for internship",
-    summary: "Eligible students can apply for the upcoming internship programme.",
-  },
-  {
-    id: 4,
-    title: "College Fee Payment",
-    deadline: "2026-12-14",
-    audience: "All Students",
-    action: "Pay semester fees",
-    summary: "Students are requested to clear their pending semester fees.",
-  },
-  {
-    id: 5,
-    title: "Technical Fest Registration",
-    deadline: "2027-01-05",
-    audience: "All Departments",
-    action: "Register for the event",
-    summary: "Register for the annual technical festival before registration closes.",
-  },
-];
 
-function getDaysLeft(deadline: string) {
+
+function getDaysLeft(deadline: string | null) {
+  if (!deadline) return null;
   const today = new Date();
   today.setHours(0, 0, 0, 0);
 
@@ -82,9 +40,10 @@ function getDaysLeft(deadline: string) {
   );
 }
 
-function getUrgency(deadline: string) {
+function getUrgency(deadline: string | null) {
   const days = getDaysLeft(deadline);
 
+  if (days === null || Number.isNaN(days)) return "No deadline";
   if (days < 0) return "Expired";
   if (days <= 1) return "Urgent";
   if (days <= 2) return "Approaching";
@@ -92,23 +51,11 @@ function getUrgency(deadline: string) {
 }
 
 export default function Dashboard() {
-  const [notices, setNotices] = useState<Notice[]>(initialNotices);
+  const [notices, setNotices] = useState<Notice[]>([]);
   const [isMounted, setIsMounted] = useState(false);
   const [isFetchingNotices, setIsFetchingNotices] = useState(true);
   const [apiError, setApiError] = useState("");
 
-useEffect(() => {
-  const saved = localStorage.getItem("noticeai_notices");
-
-  if (saved) {
-    try {
-      const savedNotices: Notice[] = JSON.parse(saved);
-      setNotices([...savedNotices, ...initialNotices]);
-    } catch {
-      console.error("Could not load saved notices");
-    }
-  }
-}, []);
 useEffect(() => {
   setIsMounted(true);
 }, []);
@@ -137,7 +84,7 @@ useEffect(() => {
       console.error("AWS API Error:", error);
 
       setApiError(
-        "Unable to connect to AWS. Showing available demo notices."
+        "Could not load notices from AWS. Please refresh the page."
       );
     } finally {
       setIsFetchingNotices(false);
@@ -155,9 +102,10 @@ useEffect(() => {
     if (!isMounted) return [];
 
     return notices.filter((notice) => {
+      const q = search.toLowerCase();
       const matchesSearch =
-        notice.title.toLowerCase().includes(search.toLowerCase()) ||
-        notice.audience.toLowerCase().includes(search.toLowerCase());
+        (notice.title || "").toLowerCase().includes(q) ||
+        (notice.audience || "").toLowerCase().includes(q);
 
       const urgency = getUrgency(notice.deadline);
       const matchesFilter = filter === "All" || urgency === filter;
@@ -199,7 +147,7 @@ const expiredCount = isMounted
       {/* Sidebar */}
       <aside className="hidden md:flex w-64 bg-slate-900 border-r border-slate-800 p-6 flex-col">
         <h1 className="text-2xl font-bold text-blue-400 mb-12">
-          NoticeAI.
+          Notice Radar
         </h1>
 
         <p className="text-xs text-slate-500 uppercase mb-4">
@@ -220,9 +168,9 @@ const expiredCount = isMounted
         </Link>
 
         <div className="mt-auto text-xs text-slate-500">
-          NoticeAI College Manager
+          Notice Radar
           <br />
-          Frontend Demo v1.0
+          Powered by AWS
         </div>
       </aside>
 
@@ -320,10 +268,21 @@ const expiredCount = isMounted
                 <option value="Approaching">Approaching</option>
                 <option value="Safe">Safe</option>
                 <option value="Expired">Expired</option>
+                <option value="No deadline">No deadline</option>
               </select>
             </div>
           </div>
         </div>
+
+        {apiError && (
+          <div className="bg-red-500/10 border border-red-500/30 text-red-300 rounded-2xl p-4 mb-6 text-sm">
+            {apiError}
+          </div>
+        )}
+
+        {isFetchingNotices && (
+          <p className="text-slate-400 text-sm mb-6">Loading notices from AWS...</p>
+        )}
 
         {/* Notice list */}
         <div className="flex justify-between items-center mb-5">
@@ -355,7 +314,7 @@ const expiredCount = isMounted
                       </h4>
                       <p className="text-slate-400 text-sm mt-2 flex items-center gap-2">
                         <Users size={15} />
-                        {notice.audience}
+                        {notice.audience || "All students"}
                       </p>
                     </div>
                   </div>
@@ -370,12 +329,14 @@ const expiredCount = isMounted
                 <div className="border-t border-slate-800 mt-5 pt-4 flex flex-wrap justify-between items-center gap-4">
                   <div className="text-sm text-slate-400 flex items-center gap-2">
                     <CalendarDays size={17} />
-                    Deadline: {notice.deadline}
+                    Deadline: {notice.deadline || "Not found"}
                   </div>
 
                   <div className="flex items-center gap-4">
                     <span className="text-sm text-slate-400">
-                      {days < 0
+                      {days === null || Number.isNaN(days)
+                        ? "Check notice for date"
+                        : days < 0
                         ? `${Math.abs(days)} days overdue`
                         : days === 0
                         ? "Due today"
@@ -406,7 +367,7 @@ const expiredCount = isMounted
         </div>
 
         <p className="text-slate-600 text-xs mt-8">
-          {expiredCount} expired notices · Demo data · AWS integration pending
+          {expiredCount} expired notices · Live data from Amazon DynamoDB
         </p>
       </section>
 
@@ -441,7 +402,7 @@ const expiredCount = isMounted
             <div className="space-y-3 text-sm">
               <p>
                 <span className="text-slate-500">Deadline: </span>
-                {selectedNotice.deadline}
+                {selectedNotice.deadline || "Not found"}
               </p>
               <p>
                 <span className="text-slate-500">Audience: </span>
