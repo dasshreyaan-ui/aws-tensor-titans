@@ -5,7 +5,7 @@ College notices about exam forms, fee deadlines and placement drives get buried 
 ## AWS setup
 - Region: `ap-south-1` (Mumbai)
 - DynamoDB table: `notices`
-- S3 bucket: `TBD`
+- S3 bucket: `notice-radar-uploads-tensor-titans`
 
 ## API contract
 | Method | Route | Body | Returns |
