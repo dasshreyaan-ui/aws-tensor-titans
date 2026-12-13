@@ -155,3 +155,26 @@ vite.config.ts.timestamp-*
 .nx/cache
 .nx/workspace-data
 .nx/migrate-runs
+
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Scratch output
+result.txt
+
+# SAM build output
+.aws-sam/
+
+# Local secrets and AWS config
+.aws/
+samconfig.toml
+*.pem
+
+# VS Code
+.vscode/
+
+# OS files
+.DS_Store
+Thumbs.db
