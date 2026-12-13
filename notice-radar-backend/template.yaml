@@ -1,0 +1,306 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Notice Radar Backend - Hackathon Edition
+
+Globals:
+  Function:
+    Runtime: python3.11
+    Timeout: 30
+    MemorySize: 512
+    Environment:
+      Variables:
+        TABLE_NAME: !Ref NoticesTable
+        BUCKET_NAME: !Ref UploadBucket
+        BEDROCK_MODEL_ID: "anthropic.claude-3-haiku-20240307-v1:0"
+        AWS_REGION: !Ref AWS::Region
+        REMINDER_LAMBDA_ARN: !GetAtt SendReminderFunction.Arn
+        SCHEDULER_ROLE_ARN: !GetAtt SchedulerExecutionRole.Arn
+        NOTIFICATION_TOPIC_ARN: !Ref NotificationTopic
+    Layers:
+      - !Ref SharedLayer
+    Tracing: Active
+    LoggingConfig:
+      LogFormat: JSON
+
+Parameters:
+  StageName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+
+Resources:
+  # ─── S3 Bucket ───
+  UploadBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub notice-radar-uploads-${StageName}-${AWS::AccountId}
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins: ["*"]
+            AllowedMethods: [GET, PUT, POST, HEAD]
+            AllowedHeaders: ["*"]
+            MaxAge: 3600
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # ─── DynamoDB Single Table ───
+  NoticesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub notice-radar-data-${StageName}
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: "PK"
+          AttributeType: "S"
+        - AttributeName: "SK"
+          AttributeType: "S"
+        - AttributeName: "GSI1PK"
+          AttributeType: "S"
+        - AttributeName: "GSI1SK"
+          AttributeType: "S"
+        - AttributeName: "GSI2PK"
+          AttributeType: "S"
+        - AttributeName: "GSI2SK"
+          AttributeType: "S"
+        - AttributeName: "GSI3PK"
+          AttributeType: "S"
+        - AttributeName: "GSI3SK"
+          AttributeType: "S"
+      KeySchema:
+        - AttributeName: "PK"
+          KeyType: "HASH"
+        - AttributeName: "SK"
+          KeyType: "RANGE"
+      GlobalSecondaryIndexes:
+        - IndexName: "UserFeedIndex"
+          KeySchema:
+            - AttributeName: "GSI1PK"
+              KeyType: "HASH"
+            - AttributeName: "GSI1SK"
+              KeyType: "RANGE"
+          Projection:
+            ProjectionType: "ALL"
+        - IndexName: "GroupNoticesIndex"
+          KeySchema:
+            - AttributeName: "GSI2PK"
+              KeyType: "HASH"
+            - AttributeName: "GSI2SK"
+              KeyType: "RANGE"
+          Projection:
+            ProjectionType: "ALL"
+        - IndexName: "SchedulerIndex"
+          KeySchema:
+            - AttributeName: "GSI3PK"
+              KeyType: "HASH"
+            - AttributeName: "GSI3SK"
+              KeyType: "RANGE"
+          Projection:
+            ProjectionType: "KEYS_ONLY"
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+
+  # ─── Shared Layer ───
+  SharedLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub notice-radar-shared-${StageName}
+      ContentUri: src/shared_layer/
+      CompatibleRuntimes: [python3.11]
+      RetentionPolicy: Delete
+
+  # ─── Cognito Auth ───
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub notice-radar-users-${StageName}
+      AutoVerifiedAttributes: [email]
+      UsernameAttributes: [email]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 8
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: notice-radar-web
+      AuthFlows: [USER_PASSWORD_AUTH, REFRESH_TOKEN_AUTH]
+      GenerateSecret: false
+      UserPoolId: !Ref UserPool
+
+  # ─── HTTP API (API Gateway v2) ───
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: !Ref StageName
+      CorsConfiguration:
+        AllowOrigins: ["*"]
+        AllowMethods: ["GET", "POST", "OPTIONS", "PUT"]
+        AllowHeaders: ["Content-Type", "Authorization"]
+        MaxAge: 3600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 500
+        ThrottlingRateLimit: 1000
+      Auth:
+        DefaultAuthorizer: JwtAuthorizer
+        Authorizers:
+          JwtAuthorizer:
+            AuthorizationType: JWT
+            IdentitySource: ["$request.header.Authorization"]
+            JwtConfiguration:
+              Issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              Audience: [!Ref UserPoolClient]
+
+  # ─── Scheduler Execution Role ───
+  SchedulerExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: "scheduler.amazonaws.com"
+            Action: "sts:AssumeRole"
+      Policies:
+        - PolicyName: InvokeReminderLambda
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action: "lambda:InvokeFunction"
+                Resource: !GetAtt SendReminderFunction.Arn
+
+  # ─── SNS Topic ───
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub notice-radar-alerts-${StageName}
+
+  # ─── Lambda: POST /upload ───
+  GetPresignedUrlFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub notice-radar-get-presigned-url-${StageName}
+      CodeUri: src/upload/
+      Handler: app.lambda_handler
+      Policies:
+        - S3WritePolicy:
+            BucketName: !Ref UploadBucket
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            Path: /upload
+            Method: POST
+            TimeoutInMillis: 10000
+            Auth:
+              Authorizer: NONE  # Public upload link (or change to JwtAuthorizer)
+
+  # ─── Lambda: POST /process ───
+  ProcessNoticeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub notice-radar-process-notice-${StageName}
+      CodeUri: src/process/
+      Handler: app.lambda_handler
+      Runtime: python3.11
+      Timeout: 30
+      Policies:
+        - S3ReadPolicy:
+            BucketName: !Ref UploadBucket
+        - DynamoDBWritePolicy:
+            TableName: !Ref NoticesTable
+        - AmazonRekognitionFullAccess
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            Path: /process
+            Method: POST
+            TimeoutInMillis: 30000
+
+  # ─── Lambda: POST /notices/{id}/approve (PUBLISH) ───
+  PublishNoticeFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub notice-radar-publish-${StageName}
+      CodeUri: src/publish/
+      Handler: app.lambda_handler
+      Policies:
+        S3WritePolicy:
+            BucketName: !Ref UploadBucket
+        - DynamoDBWritePolicy:
+            TableName: !Ref NoticesTable
+        - DynamoDBReadPolicy:
+            TableName: !Ref NoticesTable
+        - Statement:
+            - Sid: SchedulerAccess
+              Effect: Allow
+              Action:
+                - "scheduler:CreateSchedule"
+                - "scheduler:DeleteSchedule"
+                - "scheduler:UpdateSchedule"
+              Resource: !Sub arn:aws:scheduler:${AWS::Region}:${AWS::AccountId}:schedule/remind-*
+            - Sid: PassSchedulerRole
+              Effect: Allow
+              Action: "iam:PassRole"
+              Resource: !GetAtt SchedulerExecutionRole.Arn
+            - Sid: SNSPush
+              Effect: Allow
+              Action: "sns:Publish"
+              Resource: !Ref NotificationTopic
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            Path: /notices/{noticeId}/approve
+            Method: POST
+            TimeoutInMillis: 30000
+
+  # ─── Lambda: GET /feed (My Feed) ───
+  GetFeedFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub notice-radar-get-feed-${StageName}
+      CodeUri: src/notices/
+      Handler: app.lambda_handler_feed  # Different handler in same file
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref NoticesTable
+      Events:
+        Api:
+          Type: HttpApi
+          Properties:
+            Path: /feed
+            Method: GET
+            TimeoutInMillis: 10000
+
+  # ─── Lambda: SendReminder (EventBridge Scheduler Target) ───
+  SendReminderFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub notice-radar-send-reminder-${StageName}
+      CodeUri: src/reminder/
+      Handler: app.lambda_handler
+      Policies:
+        - DynamoDBReadPolicy:
+            TableName: !Ref NoticesTable
+        - SNSPublishMessagePolicy:
+            TopicName: !Ref NotificationTopic
+        - SESSendPolicy: {}
+
+Outputs:
+  ApiUrl:
+    Description: "Base URL of the API"
+    Value: !Sub "https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}"
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  UploadBucketName:
+    Value: !Ref UploadBucket
+  TableName:
+    Value: !Ref NoticesTable
